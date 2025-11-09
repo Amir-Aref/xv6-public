@@ -442,3 +442,61 @@ sys_pipe(void)
   fd[1] = fd1;
   return 0;
 }
+
+#define min(a,b) ((a) < (b) ? (a) : (b))
+
+int sys_make_duplicate(void)
+{
+  char *src;
+  if (argstr(0, &src) < 0)
+    return -1;
+
+  struct inode *ip_src, *ip_dst;
+  struct file *f_src, *f_dst;
+  struct dirent *de;
+  char dst[128];
+
+  safestrcpy(dst, src, sizeof(dst));
+  int len = strlen(dst);
+  if (len + 6 >= sizeof(dst))
+    return -1;
+  safestrcpy(dst + len, "_copy", sizeof(dst) - len);
+
+  begin_op();
+
+  // 🎯 یافتن فایل مبدا
+  ip_src = namei(src);
+  if (ip_src == 0) {
+    end_op();
+    return -1;  // فایل موجود نیست
+  }
+
+  // قفل inode
+  ilock(ip_src);
+
+  // 🎯 ساخت فایل مقصد با پسوند _copy
+  ip_dst = create(dst, T_FILE, 0, 0);
+  if (ip_dst == 0) {
+    iunlockput(ip_src);
+    end_op();
+    return 1;   // خطا در ساخت مقصد
+  }
+
+  // ------------------------------
+  // خواندن و نوشتن بلوک‌ها بین دو inode
+  char buf[512];
+  int n;
+  for (int off = 0; off < ip_src->size; off += n) {
+    n = min(sizeof(buf), ip_src->size - off);
+    readi(ip_src, buf, off, n);
+    writei(ip_dst, buf, off, n);
+  }
+  // ------------------------------
+
+  // آزادسازی و پایان
+  iunlockput(ip_src);
+  iunlockput(ip_dst);
+  end_op();
+
+  return 0; // موفقیت‌آمیز
+}
