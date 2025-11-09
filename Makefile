@@ -182,6 +182,10 @@ UPROGS=\
 	_wc\
 	_zombie\
 	_dup_test\
+	_family_test\
+	_grep_test\
+	_priority_test\
+
 
 fs.img: mkfs README $(UPROGS)
 	./mkfs fs.img README $(UPROGS)

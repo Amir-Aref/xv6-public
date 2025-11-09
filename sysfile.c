@@ -464,26 +464,22 @@ int sys_make_duplicate(void)
 
   begin_op();
 
-  // 🎯 یافتن فایل مبدا
   ip_src = namei(src);
   if (ip_src == 0) {
     end_op();
-    return -1;  // فایل موجود نیست
+    return -1;  
   }
 
-  // قفل inode
   ilock(ip_src);
 
-  // 🎯 ساخت فایل مقصد با پسوند _copy
   ip_dst = create(dst, T_FILE, 0, 0);
   if (ip_dst == 0) {
     iunlockput(ip_src);
     end_op();
-    return 1;   // خطا در ساخت مقصد
+    return 1;   
   }
 
-  // ------------------------------
-  // خواندن و نوشتن بلوک‌ها بین دو inode
+
   char buf[512];
   int n;
   for (int off = 0; off < ip_src->size; off += n) {
@@ -491,12 +487,125 @@ int sys_make_duplicate(void)
     readi(ip_src, buf, off, n);
     writei(ip_dst, buf, off, n);
   }
-  // ------------------------------
 
-  // آزادسازی و پایان
   iunlockput(ip_src);
   iunlockput(ip_dst);
   end_op();
 
-  return 0; // موفقیت‌آمیز
+  return 0; 
+}
+
+static int
+line_cheak(const char *line, int len, const char *kw)
+{
+  int klen = 0;
+  while(kw[klen] && klen < 128) klen++;
+  if(klen == 0) return 1;
+  if(len < klen) return 0;
+
+  for(int i = 0; i + klen <= len; i++){
+    int j = 0;
+    while(j < klen && line[i + j] == kw[j])
+      j++;
+    if(j == klen)
+      return 1;
+  }
+  return 0;
+}
+
+int
+sys_grep_syscall(void)
+{
+  char *keyword, *filename;
+  char *ubuf;
+  int bufsz;
+
+  if(argstr(0, &keyword) < 0) return -1;
+  if(argstr(1, &filename) < 0) return -1;
+  if(argptr(2, &ubuf, 0) < 0)  return -1;
+  if(argint(3, &bufsz) < 0)    return -1;
+  if(bufsz <= 0) return -1;
+
+  begin_op();
+  struct inode *ip = namei(filename);
+  if(ip == 0){
+    end_op();
+    return -1;
+  }
+
+  ilock(ip);
+
+  char *blk = kalloc();
+  char *line = kalloc();
+  if(blk == 0 || line == 0){
+    if(blk)  kfree(blk);
+    if(line) kfree(line);
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+
+  int off = 0;
+  int llen = 0;
+  int found = 0;
+  int r;
+
+  while(off < ip->size && !found){
+    int toread = ip->size - off;
+    if(toread > PGSIZE) toread = PGSIZE;
+
+    r = readi(ip, blk, off, toread);
+    if(r <= 0)
+      break;
+
+    for(int i = 0; i < r; i++){
+      char c = blk[i];
+      if(c == '\r')
+        continue;  
+
+      if(c == '\n'){
+        if(llen > 0 && line_cheak(line, llen, keyword)){
+          found = 1;
+          goto done_scan;
+        }
+        llen = 0;
+      } else {
+        if(llen < PGSIZE - 1)
+          line[llen++] = c;
+      }
+    }
+
+    off += r;
+  }
+
+  if(!found && llen > 0 && line_cheak(line, llen, keyword))
+    found = 1;
+
+done_scan:
+  if(found){
+    int ncopy = llen;
+    if(ncopy > bufsz - 1)
+      ncopy = bufsz - 1;
+    line[ncopy] = '\0';  
+
+    if(copyout(myproc()->pgdir, (uint)ubuf, line, ncopy + 1) < 0){
+      kfree(blk);
+      kfree(line);
+      iunlockput(ip);
+      end_op();
+      return -1;
+    }
+
+    kfree(blk);
+    kfree(line);
+    iunlockput(ip);
+    end_op();
+    return ncopy;  
+  }
+
+  kfree(blk);
+  kfree(line);
+  iunlockput(ip);
+  end_op();
+  return -1;
 }
